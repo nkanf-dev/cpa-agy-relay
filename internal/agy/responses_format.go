@@ -67,9 +67,10 @@ func (t turnRequest) validateAnswer(result agyResult) error {
 			}
 		}
 	}
-	if t.maxOutput > 0 && result.Usage.OutputTokens > t.maxOutput {
-		return NewError(CodeRequestScoped, "agy exceeded max_output_tokens", 502)
-	}
+	// agy ACP has no hard server-side output token cap; maxOutput is sent as a prompt hint
+	// only. Reasoning models count thought tokens inside OutputTokens, so exceeding the soft
+	// limit on a completed turn should return the answer rather than failing with 502.
+	// Real truncation reported by ACP (stopReason == "max_tokens") still sets incomplete=true.
 	if t.parallel != nil && !*t.parallel && len(result.toolCalls) > 1 {
 		return NewError(CodeRequestScoped, "agy returned multiple calls with parallel_tool_calls disabled", 502)
 	}

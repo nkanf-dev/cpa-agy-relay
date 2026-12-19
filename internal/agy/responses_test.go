@@ -224,3 +224,20 @@ func TestDeferredToolAppearsAfterDiscovery(t *testing.T) {
 		t.Fatal(turn.Tools, err)
 	}
 }
+
+func TestValidateAnswerAllowsSoftMaxOutput(t *testing.T) {
+	req := turnRequest{maxOutput: 16}
+	res := agyResult{
+		Status:   "SUCCESS",
+		Response: "OK",
+		Usage:    agyUsage{InputTokens: 100, OutputTokens: 26, ThinkingTokens: 23, TotalTokens: 126},
+	}
+	if err := req.validateAnswer(res); err != nil {
+		t.Fatalf("expected completed turn exceeding soft max_output_tokens to succeed, got %v", err)
+	}
+	req.jsonOutput = true
+	res.Response = "not-json"
+	if err := req.validateAnswer(res); err == nil {
+		t.Fatal("expected invalid JSON to still fail validation")
+	}
+}

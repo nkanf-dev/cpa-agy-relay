@@ -242,7 +242,7 @@ func executeStreamACP(req Request, cfg Config, opts agyOptions) {
 	var result agyResult
 	chat := plan.chatReq
 	var onText func(string) error
-	if !chat.jsonOutput && chat.maxOutput == 0 && !chat.requiredTool {
+	if !chat.jsonOutput && !chat.requiredTool {
 		onText = out.text
 	}
 	if plan.nativeCatalog != nil {
