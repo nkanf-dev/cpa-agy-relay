@@ -181,7 +181,7 @@ func acpImageBlock(ref string) (acpPromptBlock, error) {
 
 func buildACPBlocks(chatReq turnRequest, opts agyOptions, cfg Config) ([]acpPromptBlock, []string, error) {
 	var attachments []acpPromptBlock
-	prompt, err := buildChatPromptWithAttachments(chatReq, opts.ConversationID, cfg.Workdir, &attachments)
+	prompt, err := buildChatPromptWithAttachments(chatReq, opts.ConversationID, cfg.Workdir, &attachments, cfg.PromptCloak)
 	if err != nil {
 		return nil, nil, err
 	}

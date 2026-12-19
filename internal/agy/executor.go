@@ -67,7 +67,7 @@ func CountTokens(req Request) (int, error) {
 			return 0, err
 		}
 	}
-	prompt, err := buildChatPrompt(chat, "", cfg.Workdir)
+	prompt, err := buildChatPrompt(chat, "", cfg.Workdir, cfg.PromptCloak)
 	return estimateTokens(prompt), err
 }
 

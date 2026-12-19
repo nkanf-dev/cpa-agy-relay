@@ -256,6 +256,11 @@ func startACP(parent context.Context, cfg Config, key string, bridge *mcpBridge)
 	if err := ValidateBinaryPath(cfg.BinaryPath); err != nil {
 		return nil, NewError("invalid_binary", err.Error(), http.StatusBadRequest)
 	}
+	if cfg.BridgeAgent {
+		if err := syncBridgeAgent(cfg); err != nil {
+			return nil, fmt.Errorf("install bridge agent: %w", err)
+		}
+	}
 	binPath := ResolveBinaryPath(cfg.BinaryPath)
 	cmd := exec.Command(binPath, append(acpArgs(cfg), "--include-default-customizations=false")...)
 	var guardDir string

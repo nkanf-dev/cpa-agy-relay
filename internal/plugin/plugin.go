@@ -447,6 +447,14 @@ func pluginConfigFields() []configField {
 			Description: "Legacy setting. Forwarded ACP requests always keep client-side permissions.",
 		},
 		{
+			Name: "bridge_agent", Type: "boolean", Default: defaults.BridgeAgent,
+			Description: "Install and launch the cpa-bridge custom agent (excludeDefaultComponents, no built-in tools) so agy acts only through harness tools.",
+		},
+		{
+			Name: "prompt_cloak", Type: "boolean", Default: defaults.PromptCloak,
+			Description: "Rewrite known host prompt sentences and zero-width cloak system/developer prose before forwarding to agy.",
+		},
+		{
 			Name: "sandbox", Type: "boolean", Default: defaults.Sandbox,
 			Description: "Enable to pass --sandbox to agy when the installed CLI supports it.",
 		},

@@ -13,7 +13,7 @@ func testChatPrompt(t *testing.T, payload []byte, nativeID, workdir string) (str
 	if err != nil {
 		return "", err
 	}
-	return buildChatPrompt(req, nativeID, workdir)
+	return buildChatPrompt(req, nativeID, workdir, false)
 }
 
 func TestBuildPromptPreservesConversationRoles(t *testing.T) {
@@ -209,7 +209,7 @@ func TestBuildChatPromptCompactsToolsAndToolCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := buildChatPrompt(req, "", "")
+	prompt, err := buildChatPrompt(req, "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

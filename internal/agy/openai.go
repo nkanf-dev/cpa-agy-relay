@@ -36,13 +36,13 @@ func addHandoffContext(req *turnRequest) error {
 
 const bridgeReadPolicy = "You have no filesystem, shell, network, or editor tools for this request: do not read files, run commands, or inspect the environment. Answer from the conversation text alone, and never leave the reply empty.\n\n"
 
-func buildChatPrompt(req turnRequest, convID, workdir string) (string, error) {
-	return buildChatPromptWithAttachments(req, convID, workdir, nil)
+func buildChatPrompt(req turnRequest, convID, workdir string, cloak bool) (string, error) {
+	return buildChatPromptWithAttachments(req, convID, workdir, nil, cloak)
 }
 
 // buildChatPromptWithAttachments renders the forwarded prompt and, when attachments
 // is non-nil (ACP mode), encodes image/audio/video/file blocks into *attachments.
-func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, attachments *[]acpPromptBlock) (string, error) {
+func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, attachments *[]acpPromptBlock, cloak bool) (string, error) {
 	messages := req.Messages
 	if convID != "" {
 		// When resuming an existing conversation, only include messages after the last
@@ -126,6 +126,9 @@ func buildChatPromptWithAttachments(req turnRequest, convID, workdir string, att
 			b.WriteString(msg.ToolCallID)
 		}
 		b.WriteString(" ---\n")
+		if cloak && (role == "system" || role == "developer") && content != "" {
+			content = cloakSystemText(content)
+		}
 		if content != "" {
 			b.WriteString(content)
 			if !strings.HasSuffix(content, "\n") {

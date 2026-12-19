@@ -53,6 +53,8 @@ plugins:
       workdir: "/absolute/path/to/your/project"
       request_timeout: "30m"
       dangerously_skip_permissions: false
+      bridge_agent: true # install+launch cpa-bridge custom agent (no built-in tools)
+      prompt_cloak: true # rewrite host prompt signatures + zero-width cloak system prose
       sandbox: false
       reasoning_effort: "high" # optional default: low | medium | high | xhigh | max
       limits_tracking: true # track Antigravity usage limits through the installed CLI
@@ -197,6 +199,8 @@ Reasoning effort can be configured via:
 | `workdir` | empty | Base directory for media handling and session scoping. ACP processes and sessions use private directories. |
 | `request_timeout` | `30m` | Time budget for an ACP turn or a native MCP tool chain. Use a positive duration. |
 | `dangerously_skip_permissions` | `false` | Legacy setting accepted for compatibility. Forwarded ACP requests always enforce client permissions. |
+| `bridge_agent` | `true` | Install the `cpa-bridge` custom agent (`excludeDefaultComponents: true`, `tools: []`) into each account home and launch `agy acp --agent cpa-bridge`, so agy acts only through harness tools. |
+| `prompt_cloak` | `true` | Rewrite known host prompt sentences and insert zero-width spaces into system/developer prose before forwarding. |
 | `sandbox` | `false` | Adds Antigravity's `--sandbox` flag. |
 | `reasoning_effort` | empty | Default reasoning effort for ACP model selection (`low`, `medium`, `high`, `xhigh`, `max`). |
 | `limits_tracking` | `true` | Track account quota through the CLI (agy 1.1.11 or later). A lookup consumes no model tokens. |

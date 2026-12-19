@@ -170,6 +170,9 @@ func (t *tailBuffer) String() string {
 
 func acpArgs(cfg Config) []string {
 	args := []string{"acp"}
+	if cfg.BridgeAgent {
+		args = append(args, "--agent", BridgeAgentName)
+	}
 	if cfg.Sandbox {
 		args = append(args, "--sandbox")
 	}
