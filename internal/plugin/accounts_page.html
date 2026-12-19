@@ -234,35 +234,50 @@
   $('privacyToggle').checked = hideEmail;
 
   // Compatibility for same-origin panels with "remember password" enabled.
-  function deobfuscate(raw) {
-    if (!raw) return raw;
-    const legacy = raw.startsWith(LEGACY_ENC_PREFIX);
-    if (!legacy && !raw.startsWith(ENC_PREFIX)) return raw;
-    const salt = new TextEncoder().encode(
-      `cli-proxy-api-webui::secure-storage|${location.host}${legacy ? '|' + navigator.userAgent : ''}`);
-    const bin = atob(raw.slice((legacy ? LEGACY_ENC_PREFIX : ENC_PREFIX).length));
+  // CPAMP v2 uses `...secure-storage|v2|<host>`, while upstream CPAMC v2 uses `...secure-storage|<host>`.
+  function deobfuscateWithSalt(encoded, saltText) {
+    const salt = new TextEncoder().encode(saltText);
+    const bin = atob(encoded);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i) ^ salt[i % salt.length];
     return new TextDecoder().decode(bytes);
   }
+  function deobfuscateCandidates(raw) {
+    if (!raw) return [];
+    const base = 'cli-proxy-api-webui::secure-storage';
+    if (raw.startsWith(LEGACY_ENC_PREFIX)) {
+      return [deobfuscateWithSalt(raw.slice(LEGACY_ENC_PREFIX.length), `${base}|${location.host}|${navigator.userAgent}`)];
+    }
+    if (raw.startsWith(ENC_PREFIX)) {
+      const payload = raw.slice(ENC_PREFIX.length);
+      return [
+        deobfuscateWithSalt(payload, `${base}|v2|${location.host}`),
+        deobfuscateWithSalt(payload, `${base}|${location.host}`),
+      ];
+    }
+    return [raw];
+  }
   function panelKey() {
     if (sessionKey) return sessionKey;
     try {
-      const raw = deobfuscate(localStorage.getItem(AUTH_STORE));
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const data = parsed.state || parsed;
-        if (data.apiBase && new URL(data.apiBase, location.origin).origin !== location.origin) return '';
-        if (typeof data.managementKey === 'string' && data.managementKey) return data.managementKey;
+      for (const raw of deobfuscateCandidates(localStorage.getItem(AUTH_STORE))) {
+        try {
+          const parsed = JSON.parse(raw);
+          const data = parsed && (parsed.state || parsed);
+          if (!data || typeof data !== 'object') continue;
+          if (data.apiBase && new URL(data.apiBase, location.origin).origin !== location.origin) return '';
+          if (typeof data.managementKey === 'string' && data.managementKey) return data.managementKey;
+        } catch (_) {}
       }
     } catch (_) {}
     try {
-      const legacy = deobfuscate(localStorage.getItem('managementKey'));
-      if (legacy) {
+      for (const legacy of deobfuscateCandidates(localStorage.getItem('managementKey'))) {
         try {
           const value = JSON.parse(legacy);
-          return typeof value === 'string' ? value : '';
-        } catch (_) { return legacy; }
+          if (typeof value === 'string' && value) return value;
+        } catch (_) {
+          if (legacy && !/[\x00-\x1f\x7f\ufffd]/.test(legacy)) return legacy;
+        }
       }
     } catch (_) {}
     return '';
@@ -676,6 +691,13 @@
     const state = login?.state;
     endLogin();
     await cancelSession(state);
+  });
+  window.addEventListener('storage', event => {
+    if ((event.key === AUTH_STORE || event.key === 'managementKey') && disconnected && panelKey()) {
+      disconnected = false;
+      showMessage('');
+      void load(false);
+    }
   });
   syncLanguage();
   if (panelKey()) void load(false);

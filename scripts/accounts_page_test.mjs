@@ -411,3 +411,45 @@ test('connects using manually entered management key in sessionStorage', async (
   assert.equal(getElementById('keyInput').value, '');
   assert.equal(store.get('agy-relay-accounts-key'), 'manual-secret-key');
 });
+
+function rememberedCpampV2(apiBase, rawValue) {
+  const json = rawValue ?? JSON.stringify({ state: { apiBase, managementKey, rememberPassword: true }, version: 0 });
+  const salt = Buffer.from(`cli-proxy-api-webui::secure-storage|v2|${host}`);
+  const bytes = Buffer.from(json);
+  for (let i = 0; i < bytes.length; i++) bytes[i] ^= salt[i % salt.length];
+  return `enc::v2::${bytes.toString('base64')}`;
+}
+
+test('reuses a same-origin CPAMP enc::v2:: (|v2|host) remembered login', async () => {
+  assert.deepEqual(await accountsPageRequests(rememberedCpampV2(origin)), [
+    { url: '/v0/management/agy-relay/accounts', authorization: `Bearer ${managementKey}` },
+  ]);
+});
+
+test('does not send a CPAMP enc::v2:: remembered key for a different origin', async () => {
+  assert.deepEqual(await accountsPageRequests(rememberedCpampV2('http://127.0.0.1:8317')), []);
+});
+
+test('reuses a same-origin CPAMP enc::v2:: legacy managementKey', async () => {
+  const requests = [];
+  const element = {
+    classList: { add() {}, toggle() {} },
+    addEventListener() {}, removeAttribute() {}, setAttribute() {}, replaceChildren() {}, append() {},
+  };
+  const window = { addEventListener() {} };
+  window.parent = window;
+  runInNewContext(script, {
+    window, TextEncoder, TextDecoder, atob, URL,
+    document: { documentElement: {}, querySelectorAll: () => [], getElementById: () => element, createElement: () => element, createTextNode: (text) => text },
+    location: { host, origin }, navigator: { userAgent },
+    localStorage: { getItem: (key) => key === 'managementKey' ? rememberedCpampV2(origin, managementKey) : null },
+    fetch: async (url, { headers }) => {
+      requests.push({ url, authorization: headers.Authorization });
+      return { ok: true, json: async () => ({ accounts: [] }) };
+    },
+  });
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, [
+    { url: '/v0/management/agy-relay/accounts', authorization: `Bearer ${managementKey}` },
+  ]);
+});
