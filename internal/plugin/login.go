@@ -33,6 +33,7 @@ const (
 	loginTTL          = 15 * time.Minute
 	loginCodeTimeout  = 2 * time.Minute
 	loginOutputLimit  = 256 << 10
+	planSelectDelay   = 300 * time.Millisecond
 )
 
 // Auth provider wire types (CLIProxyAPI's pluginapi.Auth* structs; no json tags, so Go field names).
@@ -150,18 +151,19 @@ func refreshAgyAuth(req authRefreshRequest) authRefreshResponse {
 }
 
 type loginSession struct {
-	mu        sync.Mutex
-	state     string
-	home      string
-	name      string
-	helperDir string
-	cmd       *exec.Cmd
-	pty       *os.File
-	output    []byte
-	answered  bool
-	codeSent  time.Time
-	exited    chan struct{}
-	expiresAt time.Time
+	mu           sync.Mutex
+	state        string
+	home         string
+	name         string
+	helperDir    string
+	cmd          *exec.Cmd
+	pty          *os.File
+	output       []byte
+	answered     bool
+	planAnswered bool
+	codeSent     time.Time
+	exited       chan struct{}
+	expiresAt    time.Time
 }
 
 var loginSessions = struct {
@@ -294,7 +296,9 @@ func startAgyLogin(cfg agy.Config) (authLoginStartResponse, error) {
 	return authLoginStartResponse{Provider: agy.ProviderID, URL: loginURL, State: state, ExpiresAt: s.expiresAt.UTC()}, nil
 }
 
-// readOutput records the terminal output and picks "Google OAuth" when agy asks for a login method.
+// readOutput records the terminal output and answers interactive sign-in prompts with Enter:
+// first "Select login method" (Google OAuth), and after the OAuth code is submitted, agy 1.6+'s
+// "Select a plan" screen.
 func (s *loginSession) readOutput() {
 	buf := make([]byte, 32<<10)
 	for {
@@ -305,19 +309,44 @@ func (s *loginSession) readOutput() {
 			if len(s.output) > loginOutputLimit {
 				s.output = append([]byte(nil), s.output[len(s.output)-loginOutputLimit:]...)
 			}
-			answer := !s.answered && strings.Contains(screenText(s.output), "Select login method")
-			if answer {
+			text := screenText(s.output)
+			answerLogin := !s.answered && strings.Contains(text, "Select login method")
+			if answerLogin {
 				s.answered = true
 			}
+			answerPlan := !s.codeSent.IsZero() && !s.planAnswered && strings.Contains(text, "Select a plan")
+			if answerPlan {
+				s.planAnswered = true
+			}
 			s.mu.Unlock()
-			if answer {
+			if answerLogin {
 				_, _ = s.pty.Write([]byte("\r"))
+			}
+			if answerPlan {
+				go s.confirmDefaultPlan()
 			}
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+func (s *loginSession) confirmDefaultPlan() {
+	select {
+	case <-s.exited:
+		return
+	case <-time.After(planSelectDelay):
+	}
+	if agy.SignedIn(s.home) {
+		return
+	}
+	select {
+	case <-s.exited:
+		return
+	default:
+	}
+	_, _ = s.pty.Write([]byte("\r"))
 }
 
 func (s *loginSession) waitForURL(urlFile string) (string, error) {

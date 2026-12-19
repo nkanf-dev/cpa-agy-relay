@@ -311,3 +311,103 @@ test('tracks the panel language while an OAuth form is open', async () => {
   }
   assert.deepEqual(requests, ['/v0/management/agy-relay/accounts', '/v8/management/oauth/auth-url?provider=agy-relay']);
 });
+
+test('falls back to /v0/management OAuth and account routes when /v8 returns plain-text 404', async () => {
+  const { getElementById, makeEl } = pageElements();
+  const window = { addEventListener() {} };
+  window.parent = window;
+  const calls = [];
+  const signInUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test&state=v0state';
+  const account = { file: 'agy-relay-user@example.com.json', email: 'user@example.com', signed_in: true, disabled: false, groups: [] };
+  runInNewContext(script, {
+    window, TextEncoder, TextDecoder, atob, URL, setTimeout: () => 1, clearTimeout() {},
+    document: { documentElement: {}, querySelectorAll: () => [], getElementById, createElement: () => makeEl() },
+    location: { host, origin }, navigator: { language: 'zh-CN', userAgent },
+    localStorage: { getItem: (key) => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null },
+    fetch: async (url, init = {}) => {
+      calls.push(`${init.method || 'GET'} ${url}`);
+      if (url === '/v0/management/agy-relay/accounts') return { ok: true, status: 200, json: async () => ({ accounts: [account], tracking: true }) };
+      if (url.startsWith('/v8/management/')) {
+        return { ok: false, status: 404, headers: { get: () => 'text/plain; charset=utf-8' }, json: async () => { throw new SyntaxError('not json'); } };
+      }
+      if (url === '/v0/management/agy-relay-auth-url') return { ok: true, status: 200, json: async () => ({ status: 'ok', url: signInUrl, state: 'v0state' }) };
+      if (url === '/v0/management/oauth-callback') return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      if (url === '/v0/management/get-auth-status?state=v0state') return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      if (url === '/v0/management/auth-files/status') return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      if (url === '/v0/management/auth-files?name=agy-relay-user%40example.com.json') return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+  await new Promise(setImmediate);
+
+  await getElementById('addBtn').dispatch('click');
+  assert.equal(getElementById('loginUrlInput').value, signInUrl);
+  getElementById('codeInput').value = '4/test-code';
+  await getElementById('codeForm').dispatch('submit', { preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(getElementById('message').className, 'msg ok');
+
+  // Verify subsequent requests reuse /v0 without probing /v8 again
+  assert.deepEqual(calls, [
+    'GET /v0/management/agy-relay/accounts',
+    'GET /v8/management/oauth/auth-url?provider=agy-relay',
+    'GET /v0/management/agy-relay-auth-url',
+    'POST /v0/management/oauth-callback',
+    'GET /v0/management/get-auth-status?state=v0state',
+    'GET /v0/management/agy-relay/accounts',
+  ]);
+});
+
+test('does not fall back from /v8 on JSON business 404', async () => {
+  const { getElementById, makeEl } = pageElements();
+  const window = { addEventListener() {} };
+  window.parent = window;
+  const calls = [];
+  runInNewContext(script, {
+    window, TextEncoder, TextDecoder, atob, URL, setTimeout: () => 1, clearTimeout() {},
+    document: { documentElement: {}, querySelectorAll: () => [], getElementById, createElement: () => makeEl() },
+    location: { host, origin }, navigator: { language: 'en-US', userAgent },
+    localStorage: { getItem: (key) => key === 'cli-proxy-auth' ? rememberedLogin(2, origin) : null },
+    fetch: async (url, init = {}) => {
+      calls.push(`${init.method || 'GET'} ${url}`);
+      if (url === '/v0/management/agy-relay/accounts') return { ok: true, status: 200, json: async () => ({ accounts: [] }) };
+      if (url === '/v8/management/oauth/auth-url?provider=agy-relay') {
+        return { ok: false, status: 404, headers: { get: () => 'application/json' }, json: async () => ({ error: 'provider not found' }) };
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    },
+  });
+  await new Promise(setImmediate);
+  await getElementById('addBtn').dispatch('click');
+  assert.deepEqual(calls, [
+    'GET /v0/management/agy-relay/accounts',
+    'GET /v8/management/oauth/auth-url?provider=agy-relay',
+  ]);
+});
+
+test('connects using manually entered management key in sessionStorage', async () => {
+  const { getElementById, makeEl } = pageElements();
+  const window = { addEventListener() {} };
+  window.parent = window;
+  const store = new Map();
+  const authHeaders = [];
+  runInNewContext(script, {
+    window, TextEncoder, TextDecoder, atob, URL,
+    document: { documentElement: {}, querySelectorAll: () => [], getElementById, createElement: () => makeEl() },
+    location: { host, origin }, navigator: { language: 'zh-CN', userAgent },
+    localStorage: { getItem: () => null },
+    sessionStorage: { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
+    fetch: async (url, init = {}) => {
+      authHeaders.push(`${url} ${init.headers.Authorization}`);
+      return { ok: true, status: 200, json: async () => ({ accounts: [] }) };
+    },
+  });
+  await new Promise(setImmediate);
+  assert.equal(authHeaders.length, 0);
+  getElementById('keyInput').value = 'manual-secret-key';
+  await getElementById('keyForm').dispatch('submit', { preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.deepEqual(authHeaders, ['/v0/management/agy-relay/accounts Bearer manual-secret-key']);
+  assert.equal(getElementById('keyInput').value, '');
+  assert.equal(store.get('agy-relay-accounts-key'), 'manual-secret-key');
+});

@@ -274,3 +274,44 @@ func TestRelayRegistration(t *testing.T) {
 		t.Fatalf("relay registration changed existing credentials: %v, %v", err, readErr)
 	}
 }
+
+func TestAgyLoginWithPlanSelection(t *testing.T) {
+	const fakeAgyPlanLogin = `#!/bin/sh
+echo "Welcome to the Antigravity CLI. You are currently not signed in."
+echo "Select login method:"
+read choice
+"$BROWSER" "https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=PlanState123"
+echo "paste the authorization code below:"
+read code
+if [ "$code" = "good-code" ]; then
+  echo "Select a plan for plan@example.com:"
+  read plan
+  mkdir -p "$HOME/.gemini/antigravity-cli"
+  printf '{"id_token_email":"plan@example.com"}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+  sleep 30
+else
+  echo "Invalid authorization code"
+fi
+`
+	bin := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(bin, []byte(fakeAgyPlanLogin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := agy.DefaultConfig()
+	cfg.BinaryPath = bin
+	cfg.AccountsDir = t.TempDir()
+	authDir := t.TempDir()
+
+	start, err := startAgyLogin(cfg)
+	if err != nil {
+		t.Fatalf("startAgyLogin: %v", err)
+	}
+	writeCallback(t, authDir, start.State, "good-code", "")
+	resp := pollUntilDone(t, start.State, authDir)
+	if resp.Status != "success" {
+		t.Fatalf("status = %#v", resp)
+	}
+	if resp.Auth.Label != "plan@example.com" || resp.Auth.FileName != "agy-relay-plan@example.com.json" {
+		t.Fatalf("auth = %#v", resp.Auth)
+	}
+}

@@ -28,7 +28,7 @@
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
   button.danger { color: var(--danger); }
   button:disabled { opacity: .5; cursor: default; }
-  input[type="text"] { font: inherit; min-width: 0; flex: 1; padding: 7px 10px; border: 1px solid var(--border);
+  input[type="text"], input[type="password"] { font: inherit; min-width: 0; flex: 1; padding: 7px 10px; border: 1px solid var(--border);
                        border-radius: 6px; background: var(--bg); color: var(--fg); }
   input[readonly].url-input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -83,7 +83,11 @@
   <div id="message" class="msg hidden" role="status"></div>
   <div id="accessNote" class="panel hidden">
     <h2 data-zh="连接到 CLIProxyAPI">Connect to CLIProxyAPI</h2>
-    <p data-zh="请先登录管理面板，再到 OAuth 登录页选择此插件并添加账号。">Sign in to the management panel and select this plugin on the OAuth login page to add an account.</p>
+    <p data-zh="请先登录管理面板（勾选“记住密码”），或在下方输入管理密钥以管理并添加账号。">Sign in to the management panel (with “Remember password”), or enter the management key below to manage and add accounts.</p>
+    <form id="keyForm" class="row" style="margin-bottom:8px">
+      <input id="keyInput" type="password" aria-label="Management key" autocomplete="off" placeholder="Management key">
+      <button id="keyBtn" class="primary" type="submit" data-zh="连接">Connect</button>
+    </form>
     <a href="/management.html#/oauth" target="_top" data-zh="打开 OAuth 登录页">Open OAuth login</a>
   </div>
 
@@ -135,6 +139,7 @@
   const ENC_PREFIX = 'enc::v2::';
   const LEGACY_ENC_PREFIX = 'enc::v1::';
   const PRIVACY_STORE = 'agy-relay-accounts-hide-email';
+  const SESSION_KEY_STORE = 'agy-relay-accounts-key';
   const $ = (id) => document.getElementById(id);
   const zh = {
     'Refresh limits': '刷新额度', 'Refreshing…': '正在刷新…', 'Loading accounts…': '正在加载账号…',
@@ -153,7 +158,7 @@
     'Window expired. Remaining quota unknown.': '已过期，额度未知',
     'Remaining quota unknown.': '额度未知',
     'Account details unavailable.': '无法获取账号详情。', '[hidden]': '[已隐藏]',
-    'Google sign-in URL': 'Google 登录链接', 'Authorization code or callback URL': '授权码或回调地址',
+    'Google sign-in URL': 'Google 登录链接', 'Authorization code or callback URL': '授权码或回调地址', 'Management key': '管理密钥',
     'Starting agy sign-in…': '正在启动 agy 登录…', 'Waiting for you to sign in.': '等待你完成登录。',
     'Signing in with agy…': 'agy 正在登录…', 'Copy URL': '复制链接', 'Copied': '已复制',
     'Account added.': '已添加账号。', 'Account disabled.': '已停用账号。', 'Account enabled.': '已启用账号。',
@@ -195,6 +200,9 @@
       const codeLabel = t('Authorization code or callback URL');
       $('codeInput').setAttribute('aria-label', codeLabel);
       $('codeInput').placeholder = codeLabel;
+      const keyLabel = t('Management key');
+      $('keyInput').setAttribute('aria-label', keyLabel);
+      $('keyInput').placeholder = keyLabel;
       render();
       renderMessage();
     }
@@ -219,7 +227,10 @@
   let mutating = false;
   let disconnected = false;
   let hideEmail = false;
+  let sessionKey = '';
+  let useV0 = false;
   try { hideEmail = localStorage.getItem(PRIVACY_STORE) === '1'; } catch (_) {}
+  try { sessionKey = sessionStorage.getItem(SESSION_KEY_STORE) || ''; } catch (_) {}
   $('privacyToggle').checked = hideEmail;
 
   // Compatibility for same-origin panels with "remember password" enabled.
@@ -235,12 +246,13 @@
     return new TextDecoder().decode(bytes);
   }
   function panelKey() {
+    if (sessionKey) return sessionKey;
     try {
       const raw = deobfuscate(localStorage.getItem(AUTH_STORE));
       if (raw) {
         const parsed = JSON.parse(raw);
         const data = parsed.state || parsed;
-        if (data.apiBase && new URL(data.apiBase).origin !== location.origin) return '';
+        if (data.apiBase && new URL(data.apiBase, location.origin).origin !== location.origin) return '';
         if (typeof data.managementKey === 'string' && data.managementKey) return data.managementKey;
       }
     } catch (_) {}
@@ -262,7 +274,7 @@
     return error;
   }
 
-  async function directRequest(method, path, body) {
+  async function rawRequest(method, path, body) {
     const key = panelKey();
     if (!key) throw requestError(401);
     const res = await fetch(path, {
@@ -273,8 +285,23 @@
     });
     let data = null;
     try { data = await res.json(); } catch (_) {}
-    if (!res.ok) throw requestError(res.status, (data && (data.message || data.error)) || `HTTP ${res.status}`);
-    return data;
+    const contentType = res.headers?.get?.('content-type') || '';
+    return { res, data, contentType };
+  }
+
+  function isMissingRoute(out) {
+    return out.res.status === 404 && !/application\/json/i.test(out.contentType) && !(out.data && (out.data.error || out.data.message));
+  }
+
+  async function directRequest(method, path, body, v0Path) {
+    const target = useV0 && v0Path ? v0Path : path;
+    let out = await rawRequest(method, target, body);
+    if (v0Path && target !== v0Path && isMissingRoute(out)) {
+      useV0 = true;
+      out = await rawRequest(method, v0Path, body);
+    }
+    if (!out.res.ok) throw requestError(out.res.status, (out.data && (out.data.message || out.data.error)) || `HTTP ${out.res.status}`);
+    return out.data;
   }
 
   function request(action, params = {}) {
@@ -282,19 +309,19 @@
       case 'list':
         return directRequest('GET', '/v0/management/' + PROVIDER + '/accounts' + (params.refresh ? '?refresh=1' : ''));
       case 'set-disabled':
-        return directRequest('PATCH', '/v8/management/credentials/status', { name: params.file, disabled: params.disabled });
+        return directRequest('PATCH', '/v8/management/credentials/status', { name: params.file, disabled: params.disabled }, '/v0/management/auth-files/status');
       case 'remove':
-        return directRequest('DELETE', '/v8/management/credentials?name=' + encodeURIComponent(params.file));
+        return directRequest('DELETE', '/v8/management/credentials?name=' + encodeURIComponent(params.file), undefined, '/v0/management/auth-files?name=' + encodeURIComponent(params.file));
       case 'start-login':
-        return directRequest('GET', '/v8/management/oauth/auth-url?provider=' + PROVIDER);
+        return directRequest('GET', '/v8/management/oauth/auth-url?provider=' + PROVIDER, undefined, '/v0/management/' + PROVIDER + '-auth-url');
       case 'submit-code': {
         const value = /^https?:\/\//i.test(params.value) ? { redirect_url: params.value } : { code: params.value };
-        return directRequest('POST', '/v8/management/oauth/callback', { provider: PROVIDER, state: params.state, ...value });
+        return directRequest('POST', '/v8/management/oauth/callback', { provider: PROVIDER, state: params.state, ...value }, '/v0/management/oauth-callback');
       }
       case 'poll-login':
-        return directRequest('GET', '/v8/management/oauth/status?state=' + encodeURIComponent(params.state));
+        return directRequest('GET', '/v8/management/oauth/status?state=' + encodeURIComponent(params.state), undefined, '/v0/management/get-auth-status?state=' + encodeURIComponent(params.state));
       case 'cancel-login':
-        return directRequest('DELETE', '/v8/management/oauth/session?state=' + encodeURIComponent(params.state));
+        return directRequest('DELETE', '/v8/management/oauth/session?state=' + encodeURIComponent(params.state), undefined, '/v0/management/oauth-session?state=' + encodeURIComponent(params.state));
     }
   }
 
@@ -311,6 +338,8 @@
   }
 
   function disconnect() {
+    sessionKey = '';
+    try { sessionStorage.removeItem(SESSION_KEY_STORE); } catch (_) {}
     disconnected = true;
     report = null;
     if ($('removeDialog').open) $('removeDialog').close('keep');
@@ -631,6 +660,17 @@
   $('loginUrlInput').addEventListener('click', () => $('loginUrlInput').select());
   $('refreshBtn').addEventListener('click', () => { showMessage(''); void load(true); });
   $('codeForm').addEventListener('submit', submitCode);
+  $('keyForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const key = $('keyInput').value.trim();
+    if (!key) return;
+    sessionKey = key;
+    try { sessionStorage.setItem(SESSION_KEY_STORE, key); } catch (_) {}
+    $('keyInput').value = '';
+    disconnected = false;
+    showMessage('');
+    void load(false);
+  });
   $('removeDialog').addEventListener('close', confirmRemoval);
   $('cancelBtn').addEventListener('click', async () => {
     const state = login?.state;
