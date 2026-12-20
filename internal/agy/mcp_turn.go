@@ -75,6 +75,44 @@ func mcpResultParts(raw json.RawMessage) ([]mcpResultPart, error) {
 	return parts, nil
 }
 
+// agy 1.6.1 drops inline image pixels above ~10 KB raw bytes in MCP tools/call
+// responses (verified between 9,872 B and 10,928 B), while keeping full-resolution
+// images passed as session/prompt image blocks (.user_uploaded/).
+const maxMCPToolImageRawBytes = 9500
+
+func mcpResultsHaveOversizedImage(results []chatMessage) bool {
+	for _, msg := range results {
+		parts, err := mcpResultParts(msg.Content)
+		if err != nil {
+			return false
+		}
+		for _, p := range parts {
+			if p.Type != "input_image" {
+				continue
+			}
+			ref := strings.TrimSpace(p.ImageURL)
+			switch {
+			case strings.HasPrefix(ref, "data:"):
+				comma := strings.IndexByte(ref, ',')
+				if comma < 0 || !strings.Contains(ref[:comma], ";base64") {
+					continue
+				}
+				raw, err := base64.StdEncoding.DecodeString(ref[comma+1:])
+				if err != nil {
+					continue
+				}
+				if len(raw) > maxMCPToolImageRawBytes {
+					return true
+				}
+			case strings.HasPrefix(ref, "http://"), strings.HasPrefix(ref, "https://"):
+				// Promote remote image URLs so ensureFull fetches them once for session/prompt.
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func nativeToolContent(raw json.RawMessage) ([]map[string]any, error) {
 	parts, err := mcpResultParts(raw)
 	if err != nil {
@@ -218,11 +256,15 @@ func (p *acpPlan) routeMCP(req Request) error {
 	if chat.ToolChoice == "none" && len(w.turn.bridge.catalog.tools) > 0 {
 		changed = true
 	}
-	if !changed {
+	oversizedImage := !changed && mcpResultsHaveOversizedImage(ordered)
+	if !changed && !oversizedImage {
 		p.resumeNative = ordered
 		return nil
 	}
 	if last < 1 {
+		if oversizedImage {
+			return NewError(CodeRequestScoped, "an oversized MCP tool image requires the original input and assistant call", 409)
+		}
 		return NewError(CodeRequestScoped, "a changed MCP catalog requires the original input and assistant call", 409)
 	}
 	// Preflight the entire replay before consuming any pending child.
@@ -232,6 +274,9 @@ func (p *acpPlan) routeMCP(req Request) error {
 	}
 	if _, err := mcpTurns.claim(id, scope); err != nil {
 		return err
+	}
+	if oversizedImage {
+		log.Printf("cpa-agy-relay: promoting oversized MCP tool image to session/prompt replay")
 	}
 	w.turn.cancel()
 	<-w.turn.done
