@@ -141,6 +141,7 @@ type acpClient struct {
 	mcp               *mcpBridge
 	guardDir          string
 	dead              chan struct{}
+	reaped            chan struct{}
 	deadOnce          sync.Once
 	deadErr           error
 	stderr            *tailBuffer
@@ -258,6 +259,9 @@ func (c *acpClient) readLoop(out io.Reader) {
 		_ = c.cmd.Wait()
 		if c.guardDir != "" {
 			_ = os.RemoveAll(c.guardDir)
+		}
+		if c.reaped != nil {
+			close(c.reaped)
 		}
 	}()
 	scan := bufio.NewScanner(out)
@@ -805,10 +809,24 @@ func sessionGone(err error) bool {
 // open for the caller to retain; retryable covers resident exits and discovery failures before any prompt.
 func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onDelta func(string) error, onPromptStart func(), reuse *acpConv) (agyResult, *acpConv, error, bool) {
 	cfg, opts := plan.cfg, plan.opts
+	releaseSlot, err := acquireAGYSlot(ctx, cfg, singleProcessTurnWait)
+	if err != nil {
+		return agyResult{}, nil, err, false
+	}
+	defer releaseSlot()
+	var retireClient *acpClient
+	defer func() {
+		if cfg.SingleProcess && retireClient != nil {
+			retireClient.shutdownAndWait(modelDiscoveryError(), singleProcessReapTimeout)
+		}
+	}()
 	var c *acpClient
 	var sessionID string
 	var info acpSessionInfo
 	if reuse != nil {
+		if cfg.SingleProcess && reuse.client != nil && reuse.client.alive() {
+			evictResidentsAndWait(reuse.client.key, errors.New("single_process mode evicted idle resident agy"))
+		}
 		c, sessionID, info = reuse.client, reuse.sessionID, reuse.info
 		c.busy.Add(1)
 		defer c.busy.Add(-1)
@@ -840,7 +858,11 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 				c.closeSession(sessionID)
 			}
 			if isModelDiscoveryError(err) {
-				retireColdACP(c)
+				if cfg.SingleProcess {
+					retireClient = detachColdACP(c)
+				} else {
+					retireColdACP(c)
+				}
 				return agyResult{}, nil, err, true
 			}
 			return agyResult{}, nil, err, !c.alive()
@@ -856,7 +878,7 @@ func runACPOnce(ctx context.Context, plan *acpPlan, blocks []acpPromptBlock, onD
 		// answer alone cannot confirm that it retained the complete catalog.
 		catalogKey = ""
 	}
-	blocks, err := prepareACPText(ctx, c, sessionID, blocks, cfg)
+	blocks, err = prepareACPText(ctx, c, sessionID, blocks, cfg)
 	if err != nil {
 		c.closeSession(sessionID)
 		err = c.wrapErr(err)

@@ -362,6 +362,17 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 	// credentials, permissions and readiness signal from the next process.
 	ctx, stop := context.WithCancel(t.ctx)
 	defer stop()
+	releaseSlot, err := acquireAGYSlot(ctx, cfg, singleProcessTurnWait)
+	if err != nil {
+		return agyResult{}, err
+	}
+	defer releaseSlot()
+	if err := ctx.Err(); err != nil {
+		return agyResult{}, err
+	}
+	if cfg.SingleProcess {
+		evictResidentsAndWait("", errors.New("single_process mode switching to native MCP turn"))
+	}
 	bridge, err := newMCPBridge(ctx, t.cancel, catalog)
 	if err != nil {
 		return agyResult{}, err
@@ -373,7 +384,7 @@ func (t *mcpTurn) run(cfg Config, opts agyOptions, blocks []acpPromptBlock, cata
 	}
 	var release func()
 	defer func() {
-		c.shutdown(errors.New("native MCP turn ended"))
+		shutdownACPForConfig(cfg, c, errors.New("native MCP turn ended"))
 		untrackTempACP(c)
 		if release != nil {
 			release()

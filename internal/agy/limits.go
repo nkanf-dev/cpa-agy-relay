@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -138,6 +139,14 @@ func fetchAgyLimits(cfg Config) (Limits, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	releaseSlot, err := acquireAGYSlot(ctx, cfg, singleProcessLimitsWait)
+	if err != nil {
+		return Limits{}, err
+	}
+	defer releaseSlot()
+	if cfg.SingleProcess {
+		evictResidentsAndWait("", errors.New("single_process mode switching to quota check"))
+	}
 	cfg.BinaryPath = ResolveBinaryPath(cfg.BinaryPath)
 	version, err := runQuotaCommand(ctx, cfg, "--version")
 	if err != nil {

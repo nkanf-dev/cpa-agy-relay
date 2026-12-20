@@ -36,7 +36,8 @@ var acpPool = struct {
 	clients    map[string]*acpClient
 	starting   map[string]*acpStart
 	temps      map[*acpClient]struct{}
-}{clients: map[string]*acpClient{}, starting: map[string]*acpStart{}, temps: map[*acpClient]struct{}{}}
+	retiring   map[*acpClient]struct{}
+}{clients: map[string]*acpClient{}, starting: map[string]*acpStart{}, temps: map[*acpClient]struct{}{}, retiring: map[*acpClient]struct{}{}}
 
 func untrackTempACP(c *acpClient) {
 	if c == nil {
@@ -79,6 +80,7 @@ func resetACPQuiesceForTest() {
 	acpPool.Lock()
 	acpPool.retired = false
 	acpPool.temps = map[*acpClient]struct{}{}
+	acpPool.retiring = map[*acpClient]struct{}{}
 	acpPool.Unlock()
 }
 
@@ -86,9 +88,44 @@ func acpPoolKey(cfg Config) string {
 	return strings.Join(append([]string{ResolveBinaryPath(cfg.BinaryPath), cfg.AccountHome, cfg.Workdir}, acpArgs(cfg)...), "\x00")
 }
 
+// evictResidentsAndWait shuts down pooled residents whose key != keepKey (or all when keepKey == "")
+// and waits for them, plus any tracked temp/retiring ACP processes, to be reaped.
+// It does not cancel mcpTurns; callers must hold agyProcessSlot when SingleProcess is enabled.
+func evictResidentsAndWait(keepKey string, reason error) {
+	var victims []*acpClient
+	acpPool.Lock()
+	for key, c := range acpPool.clients {
+		if keepKey != "" && key == keepKey && c != nil && c.alive() {
+			continue
+		}
+		delete(acpPool.clients, key)
+		if c != nil {
+			victims = append(victims, c)
+		}
+	}
+	for c := range acpPool.temps {
+		delete(acpPool.temps, c)
+		if c != nil {
+			victims = append(victims, c)
+		}
+	}
+	for c := range acpPool.retiring {
+		if c != nil {
+			victims = append(victims, c)
+		}
+	}
+	acpPool.Unlock()
+	for _, c := range victims {
+		c.shutdownAndWait(reason, singleProcessReapTimeout)
+	}
+}
+
 // acquireACP returns the live resident client for cfg's account, starting one when needed.
 func acquireACP(ctx context.Context, cfg Config) (*acpClient, error) {
 	key := acpPoolKey(cfg)
+	if cfg.SingleProcess {
+		evictResidentsAndWait(key, errors.New("single_process mode evicted idle resident agy"))
+	}
 	acpPool.Lock()
 	if acpPool.retired {
 		acpPool.Unlock()
@@ -158,29 +195,50 @@ func retireACPExcept(keep map[string]bool) {
 	}
 }
 
-// AGY can cache a failed first catalog fetch for the lifetime of the process.
-// Replace only a cold resident, leaving healthy sessions and other turns alone.
-func retireColdACP(c *acpClient) {
+func detachColdACP(c *acpClient) *acpClient {
 	c.mu.Lock()
 	cold := c.models.Fetched.IsZero()
 	c.mu.Unlock()
 	if !cold {
-		return
+		return nil
 	}
 	acpPool.Lock()
 	defer acpPool.Unlock()
 	if acpPool.clients[c.key] == c {
 		delete(acpPool.clients, c.key)
-		retireACP(c, modelDiscoveryError())
+		return c
+	}
+	return nil
+}
+
+// AGY can cache a failed first catalog fetch for the lifetime of the process.
+// Replace only a cold resident, leaving healthy sessions and other turns alone.
+func retireColdACP(c *acpClient) {
+	if detached := detachColdACP(c); detached != nil {
+		retireACP(detached, modelDiscoveryError())
 	}
 }
 
 func retireACP(c *acpClient, reason error) {
+	if c == nil {
+		return
+	}
+	acpPool.Lock()
+	if acpPool.retiring == nil {
+		acpPool.retiring = map[*acpClient]struct{}{}
+	}
+	acpPool.retiring[c] = struct{}{}
+	acpPool.Unlock()
 	safeGo("retireACP", func() {
+		defer func() {
+			acpPool.Lock()
+			delete(acpPool.retiring, c)
+			acpPool.Unlock()
+		}()
 		for c.busy.Load() > 0 {
 			time.Sleep(time.Second)
 		}
-		c.shutdown(reason)
+		c.shutdownAndWait(reason, singleProcessReapTimeout)
 	})
 }
 
@@ -313,6 +371,7 @@ func startACP(parent context.Context, cfg Config, key string, bridge *mcpBridge)
 		seeding:  map[string]bool{},
 
 		dead:   make(chan struct{}),
+		reaped: make(chan struct{}),
 		stderr: stderr,
 	}
 	go c.writeLoop()

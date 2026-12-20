@@ -342,38 +342,49 @@ func loadCatalog(cfg Config) (models []Model, nativeByID map[string]string, ok b
 func discoverCatalog(cfg Config) ([]Model, map[string]string, bool) {
 	models, nativeByID := builtinCatalog()
 	discoveryComplete := false
+	slotBusy := false
 
 	if discovered, mapping, err := discoverModelsACP(cfg); err == nil {
 		models = append(models, discovered...)
 		mergeDiscoveredNativeMap(nativeByID, mapping)
 		discoveryComplete = true
+	} else if AsError(err).Code == "agy_busy" {
+		slotBusy = true
 	}
 
-	if err := ValidateBinaryPath(cfg.BinaryPath); err == nil && !discoveryComplete {
+	if err := ValidateBinaryPath(cfg.BinaryPath); err == nil && !discoveryComplete && !slotBusy {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		binPath := ResolveBinaryPath(cfg.BinaryPath)
-		cmd := exec.CommandContext(ctx, binPath, "models")
-		process.ConfigureGroup(cmd)
-		applyAccountEnv(cmd, cfg)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		if cfg.Workdir != "" {
-			cmd.Dir = cfg.Workdir
-		}
+		if releaseSlot, slotErr := acquireAGYSlot(ctx, cfg, singleProcessDiscoverWait); slotErr == nil {
+			func() {
+				defer releaseSlot()
+				if cfg.SingleProcess {
+					evictResidentsAndWait("", errors.New("single_process mode switching to model listing"))
+				}
+				binPath := ResolveBinaryPath(cfg.BinaryPath)
+				cmd := exec.CommandContext(ctx, binPath, "models")
+				process.ConfigureGroup(cmd)
+				applyAccountEnv(cmd, cfg)
+				var stdout, stderr bytes.Buffer
+				cmd.Stdout = &stdout
+				cmd.Stderr = &stderr
+				if cfg.Workdir != "" {
+					cmd.Dir = cfg.Workdir
+				}
 
-		if err := cmd.Start(); err == nil {
-			process.Children.Add(cmd)
-			waitErr := cmd.Wait()
-			process.Children.Remove(cmd)
-			discovered, mapping := parseAgyModelLines(stdout.String())
-			// Only a clean exit means the listing is complete.
-			if waitErr == nil && len(discovered) > 0 {
-				models = append(models, discovered...)
-				mergeDiscoveredNativeMap(nativeByID, mapping)
-				discoveryComplete = true
-			}
+				if err := cmd.Start(); err == nil {
+					process.Children.Add(cmd)
+					waitErr := cmd.Wait()
+					process.Children.Remove(cmd)
+					discovered, mapping := parseAgyModelLines(stdout.String())
+					// Only a clean exit means the listing is complete.
+					if waitErr == nil && len(discovered) > 0 {
+						models = append(models, discovered...)
+						mergeDiscoveredNativeMap(nativeByID, mapping)
+						discoveryComplete = true
+					}
+				}
+			}()
 		}
 	}
 
@@ -397,6 +408,11 @@ func discoverModelsACP(cfg Config) ([]Model, map[string]string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), acpDiscoverTimeout)
 	defer cancel()
+	releaseSlot, err := acquireAGYSlot(ctx, cfg, singleProcessDiscoverWait)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer releaseSlot()
 	c := livePooledACP(cfg)
 	switch {
 	case c != nil:
@@ -406,13 +422,16 @@ func discoverModelsACP(cfg Config) ([]Model, map[string]string, error) {
 			return nil, nil, err
 		}
 	default:
+		if cfg.SingleProcess {
+			evictResidentsAndWait("", errors.New("single_process mode switching to discovery"))
+		}
 		temp, err := startACP(ctx, cfg, "discovery", nil)
 		if err != nil {
 			return nil, nil, err
 		}
 		defer func() {
 			untrackTempACP(temp)
-			temp.shutdown(errors.New("discovery finished"))
+			shutdownACPForConfig(cfg, temp, errors.New("discovery finished"))
 		}()
 		c = temp
 	}

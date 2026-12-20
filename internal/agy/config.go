@@ -33,6 +33,7 @@ type Config struct {
 	MCPResultTimeout        string
 	BridgeAgent             bool
 	PromptCloak             bool
+	SingleProcess           bool
 	ConvDebugFile           string
 	// AccountHome is the HOME given to agy for the account selected by CLIProxyAPI.
 	// It comes from the "home" field of the agy auth file, never from the plugin YAML.
@@ -67,7 +68,8 @@ const (
 // acpSettingsChanged reports a change that running resident agy processes cannot pick up.
 func acpSettingsChanged(a, b Config) bool {
 	return a.ACPToolTransport != b.ACPToolTransport || a.BinaryPath != b.BinaryPath || a.Workdir != b.Workdir ||
-		a.Sandbox != b.Sandbox || a.DangerouslySkipPermissions != b.DangerouslySkipPermissions || a.BridgeAgent != b.BridgeAgent
+		a.Sandbox != b.Sandbox || a.DangerouslySkipPermissions != b.DangerouslySkipPermissions || a.BridgeAgent != b.BridgeAgent ||
+		a.SingleProcess != b.SingleProcess
 }
 
 var configState = struct {
@@ -438,6 +440,12 @@ func ParseConfig(raw []byte) (Config, error) {
 				return Config{}, fmt.Errorf("line %d: acp_tool_transport must be prompt or mcp", lineNo+1)
 			}
 			cfg.ACPToolTransport = value
+		case "single_process":
+			parsed, err := strconv.ParseBool(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("line %d: single_process must be true or false", lineNo+1)
+			}
+			cfg.SingleProcess = parsed
 		case "conv_debug_file":
 			cfg.ConvDebugFile = expandHome(value)
 		case "accounts_dir":

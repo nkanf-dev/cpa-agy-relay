@@ -455,6 +455,10 @@ func pluginConfigFields() []configField {
 			Description: "Rewrite known host prompt sentences and zero-width cloak system/developer prose before forwarding to agy.",
 		},
 		{
+			Name: "single_process", Type: "boolean", Default: defaults.SingleProcess,
+			Description: "Serialize all agy subprocesses and stop idle resident processes before starting another agy command. Recommended for low-memory hosts.",
+		},
+		{
 			Name: "sandbox", Type: "boolean", Default: defaults.Sandbox,
 			Description: "Enable to pass --sandbox to agy when the installed CLI supports it.",
 		},
